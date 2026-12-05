@@ -26,6 +26,9 @@ class AppDelegate: DashXAppDelegate, MessagingDelegate {
             targetEnvironment: try? Configuration.value(for: "DASHX_TARGET_ENVIRONMENT")
         )
 
+        // Notification links on these domains open in the app, through SceneDelegate, instead of Safari
+        DashX.universalLinkDomains = ["dashxdemo.com"]
+
         // Allow tracking of app's lifecycle events and screen views
         DashX.enableLifecycleTracking()
         DashX.enableScreenTracking()
@@ -122,13 +125,5 @@ class AppDelegate: DashXAppDelegate, MessagingDelegate {
         print("\n=================================\n")
 
         showAlert(title: "Notification Action", message: actionIdentifier)
-    }
-
-    // Receives only the deep links of notification taps; SceneDelegate routes links iOS opens the app with
-    override func handleLink(url: URL) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            let sceneDelegate = UIApplication.shared.connectedScenes.lazy.compactMap { $0.delegate as? SceneDelegate }.first
-            sceneDelegate?.route(url)
-        }
     }
 }

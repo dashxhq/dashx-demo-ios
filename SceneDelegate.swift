@@ -23,15 +23,25 @@ class SceneDelegate: DashXSceneDelegate {
         UIApplication.shared.addTapGestureRecognizer()
         self.checkStoredUserAndNavigate()
 
-        // DashX only records the launch link; the app routes it
+        // DashX only records the launch link and sets its utm_* campaign; the app routes it
         DashX.processConnectionOptions(connectionOptions)
-        if let url = connectionOptions.userActivities.lazy.compactMap(Self.universalLink(in:)).first {
+        let launchLink = connectionOptions.urlContexts.first?.url
+            ?? connectionOptions.userActivities.lazy.compactMap(Self.universalLink(in:)).first
+        if let url = launchLink {
+            route(url)
+        }
+    }
+
+    override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        // DashXSceneDelegate only records the dashxdemo:// link and sets its utm_* campaign; the app routes it
+        super.scene(scene, openURLContexts: URLContexts)
+        if let url = URLContexts.first?.url {
             route(url)
         }
     }
 
     override func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
-        // DashXSceneDelegate only records the universal link; the app routes it
+        // DashXSceneDelegate only records the universal link and sets its utm_* campaign; the app routes it
         super.scene(scene, continue: userActivity)
         if let url = Self.universalLink(in: userActivity) {
             route(url)
@@ -42,19 +52,61 @@ class SceneDelegate: DashXSceneDelegate {
         userActivity.activityType == NSUserActivityTypeBrowsingWeb ? userActivity.webpageURL : nil
     }
 
-    func route(_ url: URL) {
-        let viewControllerIdentifiers = [
-            "bookmarks": BookmarksListViewController.identifier,
-            "forgot-password": ForgotPasswordViewController.identifier
-        ]
-        let path = URLComponents(url: url, resolvingAgainstBaseURL: true).map { String($0.path.dropFirst()) }
+    // dashxdemo://bookmarks and https://dashxdemo.com/bookmarks name the destination in the host and the path
+    private static func destination(of url: URL) -> String? {
+        let isWebLink = ["http", "https"].contains(url.scheme?.lowercased())
+        let destination = isWebLink ? url.pathComponents.dropFirst().first : (url.host ?? url.pathComponents.dropFirst().first)
+        return destination?.lowercased()
+    }
 
-        guard let identifier = path.flatMap({ viewControllerIdentifiers[$0] }) else {
-            print("This path cannot be handled")
+    private func route(_ url: URL) {
+        switch Self.destination(of: url) {
+        case "bookmarks":
+            showTab(containing: BookmarksListViewController.self)
+        case "forgot-password":
+            showForgotPassword()
+        default:
+            print("This link cannot be handled: \(url.absoluteString)")
+        }
+    }
+
+    private func showTab<Screen: UIViewController>(containing screen: Screen.Type) {
+        guard LocalStorage.instance.getUser() != nil else {
+            print("Sign in to open this screen")
+            return
+        }
+        guard let tabBarController = window?.rootViewController as? MainTabBarController
+            ?? UIViewController.instance(of: MainTabBarController.identifier) as? MainTabBarController
+        else {
+            return
+        }
+        let tabIndex = tabBarController.viewControllers?.firstIndex { tab in
+            ((tab as? UINavigationController)?.viewControllers.first ?? tab) is Screen
+        }
+        guard let tabIndex else {
             return
         }
 
-        window?.rootViewController = UIViewController.instance(of: identifier)
+        tabBarController.presentedViewController?.dismiss(animated: false)
+        tabBarController.selectedIndex = tabIndex
+        (tabBarController.selectedViewController as? UINavigationController)?.popToRootViewController(animated: false)
+        window?.rootViewController = tabBarController
+    }
+
+    private func showForgotPassword() {
+        guard LocalStorage.instance.getUser() == nil else {
+            print("Sign out to reset the password")
+            return
+        }
+        let loginNavigationController = window?.rootViewController as? UINavigationController
+            ?? UINavigationController(rootViewController: UIViewController.instance(of: LoginViewController.identifier))
+
+        loginNavigationController.popToRootViewController(animated: false)
+        loginNavigationController.pushViewController(
+            UIViewController.instance(of: ForgotPasswordViewController.identifier),
+            animated: false
+        )
+        window?.rootViewController = loginNavigationController
     }
 
     func checkStoredUserAndNavigate() {
