@@ -23,7 +23,38 @@ class SceneDelegate: DashXSceneDelegate {
         UIApplication.shared.addTapGestureRecognizer()
         self.checkStoredUserAndNavigate()
 
-        DashX.handleUserActivity(userActivity: connectionOptions.userActivities.first)
+        // DashX only records the launch link; the app routes it
+        DashX.processConnectionOptions(connectionOptions)
+        if let url = connectionOptions.userActivities.lazy.compactMap(Self.universalLink(in:)).first {
+            route(url)
+        }
+    }
+
+    override func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        // DashXSceneDelegate only records the universal link; the app routes it
+        super.scene(scene, continue: userActivity)
+        if let url = Self.universalLink(in: userActivity) {
+            route(url)
+        }
+    }
+
+    private static func universalLink(in userActivity: NSUserActivity) -> URL? {
+        userActivity.activityType == NSUserActivityTypeBrowsingWeb ? userActivity.webpageURL : nil
+    }
+
+    func route(_ url: URL) {
+        let viewControllerIdentifiers = [
+            "bookmarks": BookmarksListViewController.identifier,
+            "forgot-password": ForgotPasswordViewController.identifier
+        ]
+        let path = URLComponents(url: url, resolvingAgainstBaseURL: true).map { String($0.path.dropFirst()) }
+
+        guard let identifier = path.flatMap({ viewControllerIdentifiers[$0] }) else {
+            print("This path cannot be handled")
+            return
+        }
+
+        window?.rootViewController = UIViewController.instance(of: identifier)
     }
 
     func checkStoredUserAndNavigate() {

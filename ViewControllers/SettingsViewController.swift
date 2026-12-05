@@ -12,26 +12,12 @@ class SettingsViewController: UIViewController {
     static let identifier = "SettingsViewController"
 
     // MARK: - Outlets
-    @IBOutlet weak var someoneCreatesAPostSwitch: UISwitch!
-    @IBOutlet weak var someoneBookmarksYourPostSwitch: UISwitch!
+    @IBOutlet weak var preferencesStackView: UIStackView!
     private var rightBarButton: UIBarButtonItem!
 
-    var preferenceData: PreferenceDataResponse?
+    private var preferences: [String: Preference] = [:]
+    private var preferenceSwitches: [String: UISwitch] = [:]
 
-    private var newBookmarkNotificationEnabled: Bool = false {
-        didSet {
-            if someoneBookmarksYourPostSwitch != nil {
-                someoneBookmarksYourPostSwitch.isOn = newBookmarkNotificationEnabled
-            }
-        }
-    }
-    private var newPostNotificationEnabled: Bool = false {
-        didSet {
-            if someoneCreatesAPostSwitch != nil {
-                someoneCreatesAPostSwitch.isOn = newPostNotificationEnabled
-            }
-        }
-    }
     private var isPreferencesLoading: Bool = false {
         didSet {
             if self.isPreferencesLoading {
@@ -48,7 +34,6 @@ class SettingsViewController: UIViewController {
         super.viewDidLoad()
 
         setUpRightBarButton()
-        setUpToggleListeners()
         self.navigationItem.title = "Preferences"
     }
 
@@ -67,12 +52,8 @@ class SettingsViewController: UIViewController {
     func setUpRightBarButton() {
         rightBarButton = UIBarButtonItem(title: "Save", style: .plain, target: self, action: #selector(rightBarButtonTapped))
         rightBarButton.tintColor = .systemBlue
+        rightBarButton.isEnabled = false
         self.navigationItem.rightBarButtonItem = rightBarButton
-    }
-
-    func setUpToggleListeners() {
-        someoneCreatesAPostSwitch.addTarget(self, action: #selector(onSwitchValueChanged), for: .valueChanged)
-        someoneBookmarksYourPostSwitch.addTarget(self, action: #selector(onSwitchValueChanged), for: .valueChanged)
     }
 
     // MARK: - Actions
@@ -81,67 +62,106 @@ class SettingsViewController: UIViewController {
         saveStoredPreferences()
     }
 
-    @objc
-    func onSwitchValueChanged(_ view: UISwitch) { }
-
     func fetchStoredPreferences() {
         isPreferencesLoading = true
         isLoadedAlready = true
-        DashX.fetchStoredPreferences { response in
+        DashX.fetchStoredPreferences { result in
             DispatchQueue.main.async {
-                // DashX's deprecated callback provides the raw JSON object as `Any?`.
-                // For fetchStoredPreferences, that object is a `[String: Any?]` dictionary.
-                if let jsonDictionary = response as? [String: Any?] {
+                self.isPreferencesLoading = false
+                switch result {
+                case .success(let preferenceData):
                     do {
-                        // JSONSerialization does not accept `Any?`, so convert nils to NSNull.
-                        let jsonObject: [String: Any] = jsonDictionary.mapValues { value in
-                            value ?? NSNull()
-                        }
-                        let json = try JSONSerialization.data(withJSONObject: jsonObject)
-                        let preferenceData = try JSONDecoder().decode(PreferenceDataResponse.self, from: json)
-                        self.preferenceData = preferenceData
-                        self.newBookmarkNotificationEnabled = preferenceData.newBookmarkNotificationEnabled
-                        self.newPostNotificationEnabled = preferenceData.newPostNotificationEnabled
+                        self.preferences = try Self.decodePreferences(preferenceData)
+                        self.renderPreferences()
                     } catch {
                         self.showError(with: error.localizedDescription)
                     }
-                } else {
-                    self.showError(with: "Stored preferences response is empty.")
+                case .failure(let error):
+                    self.showError(with: error.localizedDescription)
                 }
-                self.isPreferencesLoading = false
-            }
-        } failureCallback: { error in
-            DispatchQueue.main.async {
-                self.showError(with: error.localizedDescription)
-                self.isPreferencesLoading = false
             }
         }
     }
 
     func saveStoredPreferences() {
-        isPreferencesLoading = true
-        preferenceData?.newPost.enabled = someoneCreatesAPostSwitch.isOn
-        preferenceData?.newBookmark.enabled = someoneBookmarksYourPostSwitch.isOn
+        var updatedPreferences = preferences
+        for (key, preferenceSwitch) in preferenceSwitches {
+            updatedPreferences[key]?.enabled = preferenceSwitch.isOn
+        }
 
-        if let data = try? JSONEncoder().encode(preferenceData), let dictionary = try? JSONSerialization.jsonObject(with: data) as? NSDictionary {
-            DashX.saveStoredPreferences(preferenceData: dictionary) { response in
-                DispatchQueue.main.async {
-                    // DashX's deprecated callback provides the raw `Bool` success value as `Any?`.
-                    if let success = response as? Bool, success {
-                        self.newBookmarkNotificationEnabled = self.someoneBookmarksYourPostSwitch.isOn
-                        self.newPostNotificationEnabled = self.someoneCreatesAPostSwitch.isOn
-                        self.showSuccess(with: "Preferences saved.")
-                    } else {
-                        self.showError(with: "Save stored preferences response is empty.")
-                    }
-                    self.isPreferencesLoading = false
-                }
-            } failureCallback: { error in
-                DispatchQueue.main.async {
+        guard let data = try? JSONEncoder().encode(updatedPreferences),
+              let preferenceData = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            showError(with: "Unable to encode the preferences.")
+            return
+        }
+
+        isPreferencesLoading = true
+        DashX.saveStoredPreferences(preferenceData: preferenceData) { result in
+            DispatchQueue.main.async {
+                self.isPreferencesLoading = false
+                switch result {
+                case .success(true):
+                    self.preferences = updatedPreferences
+                    self.showSuccess(with: "Preferences saved.")
+                case .success(false):
+                    self.showError(with: "DashX did not save the preferences.")
+                case .failure(let error):
                     self.showError(with: error.localizedDescription)
-                    self.isPreferencesLoading = false
                 }
             }
         }
+    }
+
+    // MARK: - Preferences
+
+    private static func decodePreferences(_ preferenceData: [String: Any?]) throws -> [String: Preference] {
+        let json = try JSONSerialization.data(withJSONObject: preferenceData.compactMapValues { $0 })
+        return try JSONDecoder().decode([String: Preference].self, from: json)
+    }
+
+    private func renderPreferences() {
+        preferencesStackView.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        preferenceSwitches = [:]
+        rightBarButton.isEnabled = !preferences.isEmpty
+
+        guard !preferences.isEmpty else {
+            preferencesStackView.addArrangedSubview(
+                makeLabel("No preferences are configured for this project.", style: .body, color: .secondaryLabel)
+            )
+            return
+        }
+
+        for key in preferences.keys.sorted() {
+            let preferenceSwitch = UISwitch()
+            preferenceSwitch.isOn = preferences[key]?.enabled ?? false
+            preferenceSwitches[key] = preferenceSwitch
+            preferencesStackView.addArrangedSubview(makeRow(for: key, preferenceSwitch: preferenceSwitch))
+        }
+    }
+
+    private func makeRow(for key: String, preferenceSwitch: UISwitch) -> UIView {
+        let title = key.replacingOccurrences(of: "[-_]", with: " ", options: .regularExpression)
+        let labels = UIStackView(arrangedSubviews: [
+            makeLabel(title.prefix(1).uppercased() + title.dropFirst(), style: .body, color: .label),
+            makeLabel(key, style: .caption1, color: .secondaryLabel)
+        ])
+        labels.axis = .vertical
+
+        preferenceSwitch.setContentHuggingPriority(.required, for: .horizontal)
+        preferenceSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let row = UIStackView(arrangedSubviews: [labels, preferenceSwitch])
+        row.alignment = .center
+        row.spacing = 20
+        return row
+    }
+
+    private func makeLabel(_ text: String, style: UIFont.TextStyle, color: UIColor) -> UILabel {
+        let label = UILabel()
+        label.text = text
+        label.font = .preferredFont(forTextStyle: style)
+        label.textColor = color
+        label.numberOfLines = 0
+        return label
     }
 }
